@@ -83,7 +83,7 @@ var w = box.clientWidth || 360, h = box.clientHeight || 220;
 var s, gap;
 if (n <= 6) {
 gap = n === 1 ? 0 : Math.max(6, Math.round(Math.min(14, w * 0.025)));
-s = Math.floor(Math.min((w - gap * (n - 1)) / n, h * 0.9, n === 1 ? 220 : 168));
+s = Math.floor(Math.min((w - gap * (n - 1)) / n, h * 0.92, n === 1 ? 280 : 220));
 box.classList.add('onerow');
 } else {
 var cols = Math.ceil(Math.sqrt(n * w / Math.max(1, h))), best = 0, bc = cols;
@@ -476,8 +476,7 @@ var svg = box.querySelector('svg'); if (!svg) return;
 var cs = getComputedStyle(box);
 var w = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
 var h = box.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
-var s = Math.floor(Math.max(80, Math.min(w, h, 460)));
-  if (innerWidth > 520 && innerHeight < 800) s = Math.min(s, Math.max(170, innerHeight - 540));
+var s = Math.floor(Math.max(48, Math.min(w, h, 520)));
 svg.style.width = s + 'px'; svg.style.height = s + 'px';
 var ptr = box.querySelector('.pointer');
 if (ptr) ptr.style.top = ((box.clientHeight + parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)) / 2 - s / 2 - 20) + 'px';
@@ -802,11 +801,18 @@ var round = parseInt($('checkRound').value, 10);
 if (!(round > 0) || busy) return;
 if (game === 'wheel') showWheelVerify(round, publicSeed(), wheel); else showVerify(round, publicSeed(), clampCount($('count').value));
 };
-window.addEventListener('resize', function () {
+function relayout() {
 if (!verifying && !busy) { var n = $('dice').children.length; layout($('dice'), n || 1); }
 var vb = document.querySelector('.vdice'); if (vb) layout(vb, vb.children.length || 1);
 document.querySelectorAll('.wheelbox').forEach(function (b) { if (!b.hidden) sizeWheelBox(b); });
-});
+}
+window.addEventListener('resize', relayout);
+if (window.ResizeObserver) {
+var ro = new ResizeObserver(function () { relayout(); });
+ro.observe($('dice'));
+ro.observe($('wheelBox'));
+ro.observe(document.documentElement);
+}
 document.addEventListener('keydown', function (e) {
 if (e.code !== 'Space' && e.key !== ' ') return;
 var t = e.target;
