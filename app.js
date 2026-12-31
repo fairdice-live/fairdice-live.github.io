@@ -1,0 +1,715 @@
+(function () {
+'use strict';
+var F = window.FairDice, C = F.COLORS;
+var $ = function (id) { return document.getElementById(id); };
+var CHAIN = '52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971';
+var HOSTS = ['https://api.drand.sh/', 'https://drand.cloudflare.com/'];
+var GENESIS = 1692803367, PERIOD = 3;
+var LS = 'colordice.v2';
+var state = load() || {};
+var history = Array.isArray(state.history) ? state.history : [];
+var busy = false, verifying = false;
+function load() { try { return JSON.parse(localStorage.getItem(LS) || 'null'); } catch (e) { return null; } }
+function save() { state.history = history; try { localStorage.setItem(LS, JSON.stringify(state)); } catch (e) {} }
+function setCountWord(n) { var w = document.getElementById('countWord'); if (w) w.textContent = n === 1 ? 'die' : 'dice'; }
+function clampCount(v) { v = parseInt(v, 10); if (isNaN(v)) v = 1; return Math.max(1, Math.min(100, v)); }
+function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function publicSeed() { return ($('publicSeed').value || '').trim() || 'petluck'; }
+function dieEl(idx, size) {
+var d = el('div', 'die');
+if (size) d.style.setProperty('--s', size + 'px');
+if (idx == null) d.classList.add('idle'); else { d.style.setProperty('--c', C[idx].hex); d.title = C[idx].name; }
+return d;
+}
+function layout(box, n) {
+var w = box.clientWidth || 360, h = box.clientHeight || 300;
+var cols = Math.ceil(Math.sqrt(n * w / h)), best = 0, bc = cols;
+for (var c = Math.max(1, cols - 2); c <= cols + 2; c++) {
+var rows = Math.ceil(n / c), gap = 0.12;
+var s = Math.min(w / (c + (c - 1) * gap), h / (rows + (rows - 1) * gap));
+if (s > best) { best = s; bc = c; }
+}
+var s = Math.floor(Math.min(best, n === 1 ? 340 : 260));
+box.style.setProperty('--s', s + 'px');
+box.style.setProperty('--cols', Math.min(bc, n));
+box.style.setProperty('--gap', Math.max(4, Math.round(s * 0.12)) + 'px');
+}
+function renderDice(results, n, cls) {
+var box = $('dice');
+box.textContent = '';
+layout(box, n);
+for (var i = 0; i < n; i++) {
+var d = dieEl(results ? results[i] : null);
+if (cls) { d.classList.add(cls); d.style.animationDelay = Math.min(i * 25, 300) + 'ms'; }
+box.appendChild(d);
+}
+}
+function miniDice(results, cls) {
+var s = el('span', cls || 'mini-group');
+results.slice(0, 12).forEach(function (r) { var m = el('i', 'mini'); m.style.setProperty('--c', C[r].hex); s.appendChild(m); });
+if (results.length > 12) s.appendChild(el('b', 'more', '+' + (results.length - 12)));
+return s;
+}
+function names(results) { return results.map(function (r) { return C[r].name; }); }
+function showResult(results) {
+var r = $('result');
+r.textContent = '';
+r.classList.toggle('many', results.length > 1);
+if (results.length === 1) {
+r.textContent = C[results[0]].name.toUpperCase();
+r.style.color = C[results[0]].hex;
+return;
+}
+r.style.color = '';
+if (results.length <= 4) {
+results.forEach(function (x, i) {
+if (i) r.appendChild(document.createTextNode(' · '));
+var s = el('span', '', C[x].name.toUpperCase()); s.style.color = C[x].hex; r.appendChild(s);
+});
+} else {
+var counts = [0, 0, 0, 0, 0, 0];
+results.forEach(function (x) { counts[x]++; });
+counts.forEach(function (c, i) {
+if (!c) return;
+if (r.childNodes.length) r.appendChild(document.createTextNode('  '));
+var s = el('span', '', C[i].name.toUpperCase() + ' ' + c); s.style.color = C[i].hex; r.appendChild(s);
+});
+}
+}
+function describe(results) { return results.length <= 6 ? names(results).join(', ') : (function () {
+var counts = [0, 0, 0, 0, 0, 0]; results.forEach(function (r) { counts[r]++; });
+return counts.map(function (c, i) { return c ? C[i].name + ' ×' + c : null; }).filter(Boolean).join(', '); })(); }
+function verifyLink(h) {
+return location.origin + location.pathname + '?verify=' + h.round + '&seed=' + encodeURIComponent(h.seed) + '&dice=' + h.results.length;
+}
+function rawLink(round) { return HOSTS[0] + CHAIN + '/public/' + round; }
+function showDraw(h) {
+var d = $('draw');
+d.textContent = '';
+if (!h) return;
+if (h.mode === 'public') {
+var a = el('a', 'drawnum', 'Draw #' + h.round + (h.sigOk ? ' ✓' : ''));
+a.href = verifyLink(h); a.title = 'Open the verification for this roll';
+d.appendChild(a);
+var c = el('button', 'copylink', 'Copy link'); c.type = 'button';
+c.onclick = function () { copy(verifyLink(h), c, 'Copy link'); };
+d.appendChild(c);
+} else {
+d.appendChild(el('span', 'drawnum priv', 'Private seed · nonce ' + h.nonce));
+}
+}
+function renderRecent() {
+var box = $('recent');
+box.textContent = '';
+if (!history.length) { box.appendChild(el('span', 'none', 'No rolls yet')); return; }
+history.slice(0, 12).forEach(function (h) {
+var chip = el(h.mode === 'public' ? 'a' : 'span', 'chip');
+if (h.mode === 'public') { chip.href = verifyLink(h); chip.title = 'Draw #' + h.round + ' · seed ' + h.seed; }
+else chip.title = 'Private seed · nonce ' + h.nonce;
+chip.appendChild(miniDice(h.results));
+box.appendChild(chip);
+});
+}
+function renderHistory() {
+var tb = $('history').tBodies[0];
+tb.textContent = '';
+if (!history.length) { tb.innerHTML = '<tr class="empty"><td>No rolls yet.</td></tr>'; return; }
+history.forEach(function (h) {
+var tr = el('tr');
+var td1 = el('td'); td1.appendChild(miniDice(h.results)); td1.appendChild(el('span', 'hname', describe(h.results)));
+var td2 = el('td', 'mono', h.mode === 'public' ? '#' + h.round + ' · ' + h.seed : 'private · nonce ' + h.nonce);
+var td3 = el('td');
+if (h.mode === 'public') { var a = el('a', 'ghost small-btn', 'Verify'); a.href = verifyLink(h); td3.appendChild(a); }
+else { var b = el('button', 'ghost small-btn', 'Verify'); b.type = 'button'; b.onclick = function () { fillVerify(h); }; td3.appendChild(b); }
+tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3);
+tb.appendChild(tr);
+});
+}
+function copy(text, btn, label) {
+var done = function () { btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = label; }, 1500); };
+if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () {});
+else { var ta = el('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch (e) {} ta.remove(); }
+}
+async function drandGet(path) {
+var err;
+for (var i = 0; i < HOSTS.length; i++) {
+try {
+var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 6000);
+var res = await fetch(HOSTS[i] + CHAIN + '/public/' + path, { cache: 'no-store', signal: ctl.signal });
+clearTimeout(t);
+if (res.status === 404) return null;
+if (res.ok) return await res.json();
+err = new Error('HTTP ' + res.status);
+} catch (e) { err = e; }
+}
+if (err) throw err;
+return null;
+}
+async function nextRound() {
+var latest = await drandGet('latest');
+if (!latest || !latest.round) throw new Error('drand unavailable');
+var byClock = Math.floor((Date.now() / 1000 - GENESIS) / PERIOD) + 1;
+return Math.max(latest.round, byClock) + 1;
+}
+async function waitForRound(round) {
+for (var tries = 0; tries < 60; tries++) {
+try { var j = await drandGet(String(round)); if (j && j.round === round && j.randomness) return j; } catch (e) {}
+await new Promise(function (r) { setTimeout(r, tries < 4 ? 400 : 700); });
+}
+throw new Error('drand timeout');
+}
+var animTimer = null;
+function startAnim() {
+stopAnim();
+animTimer = setInterval(function () {
+var dice = $('dice').children;
+for (var i = 0; i < dice.length; i++) { dice[i].classList.remove('idle'); dice[i].style.setProperty('--c', C[Math.floor(Math.random() * 6)].hex); }
+}, 80);
+}
+function stopAnim() { if (animTimer) { clearInterval(animTimer); animTimer = null; } }
+function setWaiting(on) {
+$('roll').disabled = on;
+$('roll').classList.toggle('waiting', on);
+}
+async function roll() {
+if (game === 'wheel') return spin();
+if (busy || verifying) return;
+busy = true;
+var n = clampCount($('count').value);
+$('count').value = n; setCountWord(n);
+var mode = state.mode === 'private' ? 'private' : 'public';
+var seed = publicSeed();
+$('publicSeed').value = seed;
+renderDice(null, n, 'rolling');
+startAnim();
+$('draw').textContent = '';
+var started = performance.now();
+try {
+var h;
+if (mode === 'public') {
+setWaiting(true);
+$('result').style.color = '';
+$('result').classList.remove('many');
+$('result').innerHTML = '<span class="wait">Waiting for public draw…</span>';
+var target = await nextRound();
+$('draw').textContent = '';
+$('draw').appendChild(el('span', 'drawnum pending', 'Draw #' + target));
+var b = await waitForRound(target);
+var sigOk = await F.randomnessMatches(b.signature, b.randomness);
+var results = await F.rollPublic(b.randomness, seed, n);
+h = { mode: 'public', round: target, seed: seed, results: results, randomness: b.randomness, sigOk: sigOk, t: Date.now() };
+} else {
+var cs = ($('clientSeed').value || '').trim() || state.clientSeed;
+if (cs !== state.clientSeed) { state.clientSeed = cs; state.nonce = 0; }
+var nonce = state.nonce;
+var res2 = await F.rollDice(state.serverSeed, state.clientSeed, nonce, n);
+var left = 600 - (performance.now() - started);
+if (left > 0) await new Promise(function (r) { setTimeout(r, left); });
+h = { mode: 'private', nonce: nonce, results: res2, clientSeed: state.clientSeed, serverSeed: state.serverSeed, hash: state.hash, t: Date.now() };
+state.nonce = nonce + 1;
+}
+stopAnim();
+renderDice(h.results, n, 'land');
+showResult(h.results);
+showDraw(h);
+history.unshift(h);
+if (history.length > 20) history.pop();
+save();
+renderRecent(); renderHistory(); showPrivate();
+} catch (e) {
+stopAnim();
+renderDice(null, n);
+$('draw').textContent = '';
+$('result').style.color = '';
+$('result').innerHTML = '<span class="wait">Could not reach the public draw. Try again.</span>';
+}
+setWaiting(false);
+busy = false;
+}
+function showPrivate() {
+$('hash').textContent = state.hash || '';
+$('clientSeed').value = state.clientSeed || '';
+$('nonce').textContent = state.nonce;
+}
+async function rotate() {
+if (busy) return;
+var old = { seed: state.serverSeed, hash: state.hash };
+state.serverSeed = F.randomHex(32);
+state.hash = await F.sha256Hex(state.serverSeed);
+state.nonce = 0;
+save(); showPrivate();
+var h = await F.sha256Hex(old.seed);
+$('revSeed').textContent = old.seed;
+$('revHash').textContent = h;
+$('revCommit').textContent = old.hash;
+$('revOk').textContent = h === old.hash ? '✓ match' : '✗ mismatch';
+$('revOk').className = h === old.hash ? 'ok' : 'bad';
+$('revealed').hidden = false;
+$('vSeed').value = old.seed; $('vHash').value = old.hash;
+}
+async function fillVerify(h) {
+var active = h.serverSeed === state.serverSeed;
+$('vSeed').value = active ? '' : h.serverSeed;
+$('vSeed').placeholder = active ? 'Hidden until you rotate the seed' : '';
+$('vClient').value = h.clientSeed; $('vNonce').value = h.nonce; $('vCount').value = h.results.length; $('vHash').value = h.hash;
+var results = await F.rollDice(h.serverSeed, h.clientSeed, h.nonce, h.results.length);
+var same = results.every(function (r, i) { return r === h.results[i]; }) && (await F.sha256Hex(h.serverSeed)) === h.hash;
+var out = $('vOut'); out.textContent = '';
+out.appendChild(el('p', same ? 'ok' : 'bad', (same ? '✓ Recomputed result matches: ' : '✗ Mismatch: ') + describe(h.results)));
+if (active) out.appendChild(el('p', 'muted', 'The server seed stays hidden until you rotate it.'));
+else await verify();
+}
+async function verify() {
+var seed = $('vSeed').value.trim(), cs = $('vClient').value.trim();
+var nonce = Math.max(0, parseInt($('vNonce').value, 10) || 0), n = clampCount($('vCount').value);
+var exp = $('vHash').value.trim().toLowerCase(), out = $('vOut');
+if (!seed) { out.textContent = 'Enter a server seed.'; return; }
+var hash = await F.sha256Hex(seed), results = await F.rollDice(seed, cs, nonce, n);
+out.textContent = '';
+var p = el('p'); p.appendChild(document.createTextNode('SHA-256 of server seed: ')); p.appendChild(el('code', 'mono', hash));
+if (exp) p.appendChild(el('span', hash === exp ? 'ok' : 'bad', hash === exp ? ' ✓ matches' : ' ✗ does NOT match'));
+out.appendChild(p);
+var box = el('div', 'dice small'); results.forEach(function (r) { box.appendChild(dieEl(r, 40)); }); out.appendChild(box);
+out.appendChild(el('p', '', 'Nonce ' + nonce + ': ' + describe(results)));
+}
+function setMode(mode) {
+state.mode = mode === 'private' ? 'private' : 'public';
+save();
+document.querySelectorAll('input[name=mode]').forEach(function (r) { r.checked = r.value === state.mode; });
+$('pubInfo').hidden = state.mode !== 'public';
+$('privInfo').hidden = state.mode !== 'private';
+$('privVerify').hidden = state.mode !== 'private';
+$('publicSeed').closest('.seedrow').classList.toggle('dim', state.mode === 'private');
+}
+async function showVerify(round, seed, n) {
+verifying = true;
+$('actions').hidden = true; $('dice').hidden = true; $('result').hidden = true; $('draw').hidden = true;
+var v = $('verifyView'); v.hidden = false;
+var body = $('vvBody'); body.textContent = '';
+body.appendChild(el('p', 'vtitle', 'Checking draw #' + round + '…'));
+try {
+var b = await drandGet(String(round));
+body.textContent = '';
+if (!b) { body.appendChild(el('p', 'vtitle bad', 'Draw #' + round + ' is not published yet.')); return; }
+var sigOk = await F.randomnessMatches(b.signature, b.randomness);
+var results = await F.rollPublic(b.randomness, seed, n);
+body.appendChild(el('p', 'veyebrow', 'Draw #' + round + ' · seed “' + seed + '” · ' + n + (n === 1 ? ' die' : ' dice')));
+var box = el('div', 'dice vdice'); body.appendChild(box);
+layout(box, n);
+results.forEach(function (r, i) { var d = dieEl(r); d.classList.add('land'); d.style.animationDelay = Math.min(i * 25, 300) + 'ms'; box.appendChild(d); });
+requestAnimationFrame(function () { layout(box, n); });
+var res = el('p', 'result'); body.appendChild(res);
+var saved = $('result'); saved.id = 'resultSaved'; res.id = 'result'; showResult(results); res.id = 'resultSaved'; saved.id = 'result';
+var st = el('p', sigOk ? 'vstatus ok' : 'vstatus bad', sigOk ? '✓ drand randomness matches its signature' : '✗ randomness does not match signature');
+body.appendChild(st);
+var links = el('p', 'vlinks');
+var raw = el('a', '', 'Raw drand data'); raw.href = rawLink(round); raw.rel = 'noopener'; raw.target = '_blank';
+var alt = el('a', '', 'mirror'); alt.href = HOSTS[1] + CHAIN + '/public/' + round; alt.rel = 'noopener'; alt.target = '_blank';
+links.appendChild(raw); links.appendChild(document.createTextNode(' · ')); links.appendChild(alt);
+body.appendChild(links);
+body.appendChild(el('p', 'vrand mono', 'randomness ' + b.randomness));
+layout(box, n);
+} catch (e) {
+body.textContent = '';
+body.appendChild(el('p', 'vtitle bad', 'Could not reach drand. Try again.'));
+}
+}
+function leaveVerify() {
+verifying = false;
+$('verifyView').hidden = true;
+$('actions').hidden = false; $('result').hidden = false; $('draw').hidden = false;
+history2url();
+verifying = false;
+setGame(game);
+}
+function history2url() { try { history2replace(); } catch (e) {} }
+function history2replace() { window.history.replaceState(null, '', location.pathname); }
+function openFair() { var d = $('fair'); if (d.showModal) d.showModal(); else d.setAttribute('open', ''); }
+function closeFair() { var d = $('fair'); if (d.close) d.close(); else d.removeAttribute('open'); }
+
+// ======================= Wheel =======================
+var PALETTE = ['#ef3b3b', '#ff8a1f', '#ffd21f', '#2fc25b', '#2f8cff', '#a64dff', '#ff5fa2', '#19c2c2', '#8b95a7', '#f1f4fa'];
+var DEFAULT_WHEEL = [['2x', '#ef3b3b', 1], ['Nothing', '#2f3a52', 1], ['2 pets', '#2fc25b', 1], ['3x', '#ff8a1f', 1], ['1 pet', '#2f8cff', 1], ['5x', '#a64dff', 1]];
+var wheel = null, game = 'dice', wheelRot = 0, wheelHistory = Array.isArray(state.wheelHistory) ? state.wheelHistory : [];
+function normSlices(list) {
+var out = [];
+(Array.isArray(list) ? list : []).slice(0, 40).forEach(function (s) {
+if (!Array.isArray(s)) return;
+var name = String(s[0] == null ? '' : s[0]).slice(0, 24);
+var color = /^#[0-9a-f]{6}$/i.test(s[1]) ? String(s[1]).toLowerCase() : '#8b95a7';
+var w = Math.max(1, Math.min(1000, Math.round(Number(s[2]) || 1)));
+out.push([name, color, w]);
+});
+return out.length >= 2 ? out : null;
+}
+function b64enc(str) {
+var b = new TextEncoder().encode(str), s = '';
+for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function b64dec(code) {
+var s = atob(code.replace(/-/g, '+').replace(/_/g, '/'));
+var b = new Uint8Array(s.length);
+for (var i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
+return new TextDecoder().decode(b);
+}
+function encodeWheel(slices) { return b64enc(F.canonicalWheel(objs(slices))); }
+function decodeWheel(code) { try { return normSlices(JSON.parse(b64dec(code))); } catch (e) { return null; } }
+function objs(slices) { return slices.map(function (s) { return { name: s[0], color: s[1], weight: s[2] }; }); }
+function svgEl(tag, attrs) { var e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (var k in attrs) e.setAttribute(k, attrs[k]); return e; }
+function pt(r, deg) { var a = deg * Math.PI / 180; return [r * Math.sin(a), -r * Math.cos(a)]; }
+function resultInk(hex) {
+var r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+if (0.299 * r + 0.587 * g + 0.114 * b >= 90) return hex;
+var mix = function (c) { return Math.round(c + (255 - c) * 0.62).toString(16).padStart(2, '0'); };
+return '#' + mix(r) + mix(g) + mix(b);
+}
+function textColor(hex) {
+var r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+return (0.299 * r + 0.587 * g + 0.114 * b) > 160 ? '#11151d' : '#ffffff';
+}
+function drawWheel(slices, svg) {
+svg = svg || $('wheel');
+sizeWheelBox(svg.parentElement);
+svg.textContent = '';
+var total = slices.reduce(function (a, s) { return a + s[2]; }, 0), start = 0;
+svg.appendChild(svgEl('circle', { r: 106, fill: '#0d1119', stroke: '#2c364a', 'stroke-width': 3 }));
+slices.forEach(function (s) {
+var span = 360 * s[2] / total, end = start + span;
+var p1 = pt(100, start), p2 = pt(100, end);
+var d = slices.length === 1 || span >= 359.99 ? 'M0,-100A100,100 0 1 1 0,100A100,100 0 1 1 0,-100Z'
+: 'M0,0L' + p1[0].toFixed(3) + ',' + p1[1].toFixed(3) + 'A100,100 0 ' + (span > 180 ? 1 : 0) + ',1 ' + p2[0].toFixed(3) + ',' + p2[1].toFixed(3) + 'Z';
+svg.appendChild(svgEl('path', { d: d, fill: s[1], stroke: '#0d1119', 'stroke-width': slices.length > 1 ? 1.2 : 0 }));
+if (span >= 8 || slices.length <= 2) {
+var mid = start + span / 2;
+var size = Math.min(13, Math.max(6.5, span * 0.42), 150 / Math.max(3, s[0].length) * 1.1);
+var t = svgEl('text', { 'text-anchor': 'middle', 'dominant-baseline': 'middle', fill: textColor(s[1]), 'font-size': size.toFixed(1), 'font-weight': 800, 'font-family': 'system-ui,-apple-system,Segoe UI,Roboto,sans-serif' });
+var flip = mid > 180;
+t.setAttribute('transform', 'rotate(' + mid.toFixed(2) + ') translate(0,-60)' + (flip ? ' rotate(180)' : ''));
+var label = s[0] || '—';
+if (label.length > 14) label = label.slice(0, 13) + '…';
+t.textContent = label;
+svg.appendChild(t);
+}
+start = end;
+});
+svg.appendChild(svgEl('circle', { r: 13, fill: '#0d1119', stroke: '#2c364a', 'stroke-width': 3 }));
+svg.appendChild(svgEl('circle', { r: 5, fill: '#f1f4fa' }));
+}
+function sizeWheelBox(box) {
+box = box || $('wheelBox');
+var svg = box.querySelector('svg'); if (!svg) return;
+var cs = getComputedStyle(box);
+var w = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+var h = box.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+var s = Math.floor(Math.max(80, Math.min(w, h, 460)));
+  if (innerWidth > 520 && innerHeight < 800) s = Math.min(s, Math.max(170, innerHeight - 540));
+svg.style.width = s + 'px'; svg.style.height = s + 'px';
+var ptr = box.querySelector('.pointer');
+if (ptr) ptr.style.top = ((box.clientHeight + parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)) / 2 - s / 2 - 20) + 'px';
+}
+function setWheelRot(deg) { wheelRot = deg; $('wheel').style.transform = 'rotate(' + deg + 'deg)'; }
+function sliceCenter(slices, idx) {
+var total = slices.reduce(function (a, s) { return a + s[2]; }, 0), start = 0;
+for (var i = 0; i < idx; i++) start += 360 * slices[i][2] / total;
+return start + 180 * slices[idx][2] / total;
+}
+// Land with the winning slice under the top pointer, after several full turns.
+function landWheel(slices, idx) {
+return new Promise(function (res) {
+var target = (360 - sliceCenter(slices, idx)) % 360;
+var cur = ((wheelRot % 360) + 360) % 360;
+var delta = (target - cur + 360) % 360;
+var end = wheelRot + 360 * 4 + delta;
+var svg = $('wheel');
+svg.style.transition = 'transform 3.6s cubic-bezier(.12,.72,.08,1)';
+requestAnimationFrame(function () { setWheelRot(end); });
+setTimeout(function () { svg.style.transition = ''; setWheelRot(((end % 360) + 360) % 360); res(); }, 3700);
+});
+}
+var spinTimer = null, spinVel = 0;
+function startWheelSpin() {
+stopWheelSpin();
+var last = performance.now();
+spinVel = 0;
+spinTimer = setInterval(function () {
+var now = performance.now(), dt = (now - last) / 1000; last = now;
+spinVel = Math.min(540, spinVel + 900 * dt);
+setWheelRot(wheelRot + spinVel * dt);
+}, 16);
+}
+function stopWheelSpin() { if (spinTimer) { clearInterval(spinTimer); spinTimer = null; } }
+function wheelLink(h) {
+return location.origin + location.pathname + '?verify=' + h.round + '&seed=' + encodeURIComponent(h.seed) + '&w=' + encodeWheel(h.slices);
+}
+function shareLink() { return location.origin + location.pathname + '?wheel=' + encodeWheel(wheel); }
+function showWheelResult(slices, idx) {
+var r = $('result');
+r.classList.remove('many');
+r.textContent = (slices[idx][0] || '—').toUpperCase();
+r.style.color = resultInk(slices[idx][1]);
+}
+function showWheelDraw(h) {
+var d = $('draw');
+d.textContent = '';
+if (!h) return;
+if (h.mode === 'public') {
+var a = el('a', 'drawnum', 'Draw #' + h.round + (h.sigOk ? ' ✓' : ''));
+a.href = wheelLink(h); a.title = 'Open the verification for this spin';
+d.appendChild(a);
+var c = el('button', 'copylink', 'Copy link'); c.type = 'button';
+c.onclick = function () { copy(wheelLink(h), c, 'Copy link'); };
+d.appendChild(c);
+} else d.appendChild(el('span', 'drawnum priv', 'Private seed · nonce ' + h.nonce));
+}
+function renderWheelRecent() {
+var box = $('recent');
+box.textContent = '';
+if (!wheelHistory.length) { box.appendChild(el('span', 'none', 'No spins yet')); return; }
+wheelHistory.slice(0, 12).forEach(function (h) {
+var chip = el(h.mode === 'public' ? 'a' : 'span', 'chip wchip');
+if (h.mode === 'public') chip.href = wheelLink(h);
+var m = el('i', 'mini'); m.style.setProperty('--c', h.slices[h.winner][1]); chip.appendChild(m);
+chip.appendChild(el('span', 'wlabel', h.slices[h.winner][0] || '—'));
+chip.title = (h.mode === 'public' ? 'Draw #' + h.round + ' · seed ' + h.seed : 'Private seed · nonce ' + h.nonce);
+box.appendChild(chip);
+});
+}
+function renderWheelHistory() {
+var tb = $('history').tBodies[0];
+tb.textContent = '';
+if (!wheelHistory.length) { tb.innerHTML = '<tr class="empty"><td>No spins yet.</td></tr>'; return; }
+wheelHistory.forEach(function (h) {
+var tr = el('tr');
+var td1 = el('td'); var m = el('i', 'mini'); m.style.setProperty('--c', h.slices[h.winner][1]); td1.appendChild(m); td1.appendChild(el('span', 'hname', h.slices[h.winner][0]));
+var td2 = el('td', 'mono', h.mode === 'public' ? '#' + h.round + ' · ' + h.seed : 'private · nonce ' + h.nonce);
+var td3 = el('td');
+if (h.mode === 'public') { var a = el('a', 'ghost small-btn', 'Verify'); a.href = wheelLink(h); td3.appendChild(a); }
+tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3);
+tb.appendChild(tr);
+});
+}
+async function spin() {
+if (busy || verifying) return;
+busy = true;
+var slices = wheel.map(function (s) { return s.slice(); });
+var mode = state.mode === 'private' ? 'private' : 'public';
+var seed = publicSeed();
+$('publicSeed').value = seed;
+$('draw').textContent = '';
+$('result').style.color = '';
+$('roll').disabled = true;
+startWheelSpin();
+try {
+var h, win;
+if (mode === 'public') {
+$('result').innerHTML = '<span class="wait">Waiting for public draw…</span>';
+var target = await nextRound();
+$('draw').textContent = '';
+$('draw').appendChild(el('span', 'drawnum pending', 'Draw #' + target));
+var b = await waitForRound(target);
+var sigOk = await F.randomnessMatches(b.signature, b.randomness);
+win = await F.spinWheel(b.randomness, seed, objs(slices));
+h = { mode: 'public', round: target, seed: seed, slices: slices, winner: win.index, sigOk: sigOk, t: Date.now() };
+} else {
+var nonce = state.nonce;
+win = await F.spinWheelPrivate(state.serverSeed, state.clientSeed, nonce, objs(slices));
+h = { mode: 'private', nonce: nonce, slices: slices, winner: win.index, clientSeed: state.clientSeed, serverSeed: state.serverSeed, hash: state.hash, t: Date.now() };
+state.nonce = nonce + 1;
+}
+stopWheelSpin();
+$('result').textContent = '';
+await landWheel(slices, win.index);
+showWheelResult(slices, win.index);
+showWheelDraw(h);
+wheelHistory.unshift(h);
+if (wheelHistory.length > 20) wheelHistory.pop();
+state.wheelHistory = wheelHistory;
+save();
+renderWheelRecent(); renderWheelHistory(); showPrivate();
+} catch (e) {
+stopWheelSpin();
+$('draw').textContent = '';
+$('result').innerHTML = '<span class="wait">Could not reach the public draw. Try again.</span>';
+}
+$('roll').disabled = false;
+busy = false;
+}
+function setGame(g, skipUrl) {
+if (busy) return;
+if (verifying) leaveVerify();
+game = g === 'wheel' ? 'wheel' : 'dice';
+state.game = game; save();
+var w = game === 'wheel';
+$('tabDice').setAttribute('aria-selected', String(!w)); $('tabWheel').setAttribute('aria-selected', String(w));
+$('tabDice').classList.toggle('on', !w); $('tabWheel').classList.toggle('on', w);
+$('wheelBox').hidden = !w; $('dice').hidden = w;
+$('wheelTools').hidden = !w;
+$('stepper').hidden = w;
+$('roll').textContent = w ? 'Spin' : 'Roll';
+$('draw').textContent = '';
+$('result').style.color = '';
+$('result').classList.remove('many');
+if (w) { drawWheel(wheel); $('result').textContent = 'Press Spin'; renderWheelRecent(); renderWheelHistory(); }
+else { renderDice(null, clampCount($('count').value)); $('result').textContent = 'Press Roll'; renderRecent(); renderHistory(); }
+}
+// ---- editor ----
+function saveWheel() { state.wheel = wheel; save(); drawWheel(wheel); }
+function renderEditor() {
+var box = $('sliceList');
+box.textContent = '';
+wheel.forEach(function (s, i) {
+var row = el('div', 'srow');
+var col = el('input', 'scolor'); col.type = 'color'; col.value = s[1]; col.setAttribute('aria-label', 'Slice color');
+col.oninput = function () { s[1] = col.value.toLowerCase(); saveWheel(); };
+var name = el('input', 'sname'); name.value = s[0]; name.maxLength = 24; name.placeholder = 'Name'; name.setAttribute('aria-label', 'Slice name');
+name.oninput = function () { s[0] = name.value; saveWheel(); };
+var wt = el('input', 'sweight'); wt.type = 'number'; wt.min = 1; wt.max = 1000; wt.value = s[2]; wt.inputMode = 'numeric'; wt.setAttribute('aria-label', 'Weight');
+wt.onchange = function () { s[2] = Math.max(1, Math.min(1000, Math.round(Number(wt.value) || 1))); wt.value = s[2]; saveWheel(); };
+var up = el('button', 'ib', '↑'); up.type = 'button'; up.setAttribute('aria-label', 'Move up'); up.disabled = i === 0;
+up.onclick = function () { wheel.splice(i - 1, 0, wheel.splice(i, 1)[0]); saveWheel(); renderEditor(); };
+var dn = el('button', 'ib', '↓'); dn.type = 'button'; dn.setAttribute('aria-label', 'Move down'); dn.disabled = i === wheel.length - 1;
+dn.onclick = function () { wheel.splice(i + 1, 0, wheel.splice(i, 1)[0]); saveWheel(); renderEditor(); };
+var rm = el('button', 'ib rm', '✕'); rm.type = 'button'; rm.setAttribute('aria-label', 'Remove slice'); rm.disabled = wheel.length <= 2;
+rm.onclick = function () { wheel.splice(i, 1); saveWheel(); renderEditor(); };
+var pal = el('div', 'palette');
+PALETTE.forEach(function (c) { var b = el('button', 'sw'); b.type = 'button'; b.style.background = c; b.setAttribute('aria-label', 'Color ' + c); b.onclick = function () { s[1] = c; col.value = c; saveWheel(); }; pal.appendChild(b); });
+var left = el('div', 'sleft'); left.appendChild(col); left.appendChild(name);
+var btns = el('div', 'sbtns'); btns.appendChild(up); btns.appendChild(dn); btns.appendChild(rm);
+row.appendChild(left); row.appendChild(wt); row.appendChild(btns); row.appendChild(pal);
+box.appendChild(row);
+});
+}
+function openEditor() { if (busy) return; renderEditor(); $('shareOut').hidden = true; var d = $('editor'); if (d.showModal) d.showModal(); else d.setAttribute('open', ''); }
+function closeEditor() { var d = $('editor'); if (d.close) d.close(); else d.removeAttribute('open'); }
+function shareWheel(btn) {
+var link = shareLink();
+copy(link, btn, 'Share wheel');
+var o = $('shareOut'); o.hidden = false; o.textContent = link;
+}
+async function showWheelVerify(round, seed, slices) {
+verifying = true;
+setGame('wheel');
+verifying = true;
+$('actions').hidden = true; $('wheelBox').hidden = true; $('result').hidden = true; $('draw').hidden = true;
+var v = $('verifyView'); v.hidden = false;
+var body = $('vvBody'); body.textContent = '';
+body.appendChild(el('p', 'vtitle', 'Checking draw #' + round + '…'));
+try {
+var b = await drandGet(String(round));
+body.textContent = '';
+if (!b) { body.appendChild(el('p', 'vtitle bad', 'Draw #' + round + ' is not published yet.')); return; }
+var sigOk = await F.randomnessMatches(b.signature, b.randomness);
+var win = await F.spinWheel(b.randomness, seed, objs(slices));
+body.appendChild(el('p', 'veyebrow', 'Draw #' + round + ' · seed “' + seed + '” · wheel ' + win.hash.slice(0, 8)));
+var box = el('div', 'wheelbox vwheel');
+box.appendChild(el('div', 'pointer'));
+var svg = svgEl('svg', { viewBox: '-110 -110 220 220' }); svg.classList.add('wheel');
+box.appendChild(svg);
+body.appendChild(box);
+drawWheel(slices, svg);
+svg.style.transform = 'rotate(' + (((360 - sliceCenter(slices, win.index)) % 360)) + 'deg)';
+var res = el('p', 'result', (slices[win.index][0] || '—').toUpperCase()); res.style.color = resultInk(slices[win.index][1]);
+body.appendChild(res);
+body.appendChild(el('p', sigOk ? 'vstatus ok' : 'vstatus bad', sigOk ? '✓ drand randomness matches its signature' : '✗ randomness does not match signature'));
+var links = el('p', 'vlinks');
+var raw = el('a', '', 'Raw drand data'); raw.href = rawLink(round); raw.rel = 'noopener'; raw.target = '_blank';
+var alt = el('a', '', 'mirror'); alt.href = HOSTS[1] + CHAIN + '/public/' + round; alt.rel = 'noopener'; alt.target = '_blank';
+links.appendChild(raw); links.appendChild(document.createTextNode(' · ')); links.appendChild(alt);
+body.appendChild(links);
+
+} catch (e) {
+body.textContent = '';
+body.appendChild(el('p', 'vtitle bad', 'Could not reach drand. Try again.'));
+}
+}
+async function init() {
+if (!state.serverSeed || !state.hash) { state.serverSeed = F.randomHex(32); state.hash = await F.sha256Hex(state.serverSeed); state.nonce = 0; }
+if (!state.clientSeed) state.clientSeed = F.randomHex(8);
+if (typeof state.nonce !== 'number') state.nonce = 0;
+if (typeof state.publicSeed === 'string') $('publicSeed').value = state.publicSeed;
+if (state.count) $('count').value = clampCount(state.count);
+setCountWord(clampCount($('count').value));
+save(); showPrivate(); setMode(state.mode);
+renderDice(null, clampCount($('count').value));
+renderRecent(); renderHistory();
+wheel = normSlices(state.wheel) || DEFAULT_WHEEL.map(function (s) { return s.slice(); });
+var q = new URLSearchParams(location.search);
+if (q.has('wheel')) { var sw = decodeWheel(q.get('wheel')); if (sw) { wheel = sw; state.wheel = wheel; } }
+if (q.has('w') || q.has('wheel') || state.game === 'wheel') game = 'wheel';
+setGame(game);
+$('tabDice').onclick = function () { if (!busy) setGame('dice'); };
+$('tabWheel').onclick = function () { if (!busy) setGame('wheel'); };
+$('editWheel').onclick = openEditor;
+$('closeEditor').onclick = closeEditor;
+$('editor').addEventListener('click', function (e) { if (e.target === $('editor')) closeEditor(); });
+$('shareWheel').onclick = function () { shareWheel($('shareWheel')); };
+$('shareWheel2').onclick = function () { shareWheel($('shareWheel2')); };
+$('addSlice').onclick = function () { if (wheel.length >= 40) return; wheel.push(['New', PALETTE[wheel.length % PALETTE.length], 1]); saveWheel(); renderEditor(); };
+$('resetWheel').onclick = function () { wheel = DEFAULT_WHEEL.map(function (s) { return s.slice(); }); saveWheel(); renderEditor(); };
+if (q.has('verify') && q.has('w')) {
+var wr = parseInt(q.get('verify'), 10), ws = (q.get('seed') || 'petluck').slice(0, 64), wl = decodeWheel(q.get('w'));
+if (wr > 0 && wl) { wheel = wl; showWheelVerify(wr, ws, wl); }
+} else
+if (q.has('verify')) {
+var round = parseInt(q.get('verify'), 10);
+var seed = (q.get('seed') || 'petluck').slice(0, 64);
+var n = clampCount(q.get('dice') || 1);
+if (round > 0) showVerify(round, seed, n);
+}
+$('roll').onclick = roll;
+$('rotate').onclick = rotate;
+$('verify').onclick = verify;
+$('openFair').onclick = openFair;
+$('closeFair').onclick = closeFair;
+$('fair').addEventListener('click', function (e) { if (e.target === $('fair')) closeFair(); });
+$('vvBack').onclick = leaveVerify;
+$('newClient').onclick = function () { state.clientSeed = F.randomHex(8); state.nonce = 0; save(); showPrivate(); };
+$('clientSeed').onchange = function () {
+var cs = $('clientSeed').value.trim() || F.randomHex(8);
+if (cs !== state.clientSeed) { state.clientSeed = cs; state.nonce = 0; save(); }
+showPrivate();
+};
+document.querySelectorAll('input[name=mode]').forEach(function (r) { r.onchange = function () { if (!busy) setMode(r.value); }; });
+$('publicSeed').onchange = function () { $('publicSeed').value = publicSeed(); state.publicSeed = publicSeed(); save(); };
+document.querySelectorAll('.stepper button').forEach(function (b) {
+b.onclick = function () {
+var n = clampCount(clampCount($('count').value) + parseInt(b.dataset.step, 10));
+$('count').value = n; setCountWord(n); state.count = n; save();
+if (!busy && !verifying) renderDice(null, n);
+};
+});
+$('count').onchange = function () { var n = clampCount($('count').value); $('count').value = n; setCountWord(n); state.count = n; save(); if (!busy && !verifying) renderDice(null, n); };
+$('checkForm').onsubmit = function (e) {
+e.preventDefault();
+var round = parseInt($('checkRound').value, 10);
+if (!(round > 0) || busy) return;
+if (game === 'wheel') showWheelVerify(round, publicSeed(), wheel); else showVerify(round, publicSeed(), clampCount($('count').value));
+};
+window.addEventListener('resize', function () {
+if (!verifying && !busy) { var n = $('dice').children.length; layout($('dice'), n || 1); }
+var vb = document.querySelector('.vdice'); if (vb) layout(vb, vb.children.length || 1);
+document.querySelectorAll('.wheelbox').forEach(function (b) { if (!b.hidden) sizeWheelBox(b); });
+});
+document.addEventListener('keydown', function (e) {
+if (e.code !== 'Space' && e.key !== ' ') return;
+var t = e.target;
+if ($('fair').open) return;
+if ($('editor').open) return;
+if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'A' || t.tagName === 'SELECT' || (t.tagName === 'BUTTON' && t.id !== 'roll'))) return;
+e.preventDefault();
+if (verifying) leaveVerify();
+roll();
+});
+}
+fetch('https://api.github.com/repos/fairdice-live/fairdice-live.github.io/commits/main', { headers: { Accept: 'application/vnd.github.sha' } })
+.then(function (r) { return r.ok ? r.text() : ''; })
+.then(function (sha) {
+sha = (sha || '').trim();
+if (!/^[0-9a-f]{40}$/.test(sha)) return;
+var a = $('commit'); a.textContent = sha.slice(0, 7); a.title = sha;
+a.href = 'https://github.com/fairdice-live/fairdice-live.github.io/commit/' + sha;
+}).catch(function () {});
+$('copySnippet').onclick = function () { copy($('snippet').textContent, $('copySnippet'), 'Copy'); };
+init();
+})();

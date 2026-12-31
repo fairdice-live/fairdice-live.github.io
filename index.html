@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://api.drand.sh https://drand.cloudflare.com https://api.github.com; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Roll 1 to 100 color dice with results decided by drand public randomness, so anyone watching can check every roll.">
+<meta name="theme-color" content="#0b0e14">
+<title>Color Dice &amp; Wheel — Provably Fair</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='3' y='3' width='26' height='26' rx='6' fill='%231e88e5'/><circle cx='16' cy='16' r='4' fill='white'/></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+<h1><span class="logo" aria-hidden="true"></span>Color Dice</h1>
+<button id="openFair" class="pill" type="button" aria-haspopup="dialog">✓ Provably fair</button>
+</header>
+<nav class="tabs" role="tablist" aria-label="Game"><button id="tabDice" type="button" role="tab" aria-selected="true">Dice</button><button id="tabWheel" type="button" role="tab" aria-selected="false">Wheel</button></nav>
+<main>
+<section class="stage" aria-live="polite">
+<div id="dice" class="dice" aria-label="Dice"></div>
+<div id="wheelBox" class="wheelbox" hidden><div class="pointer" aria-hidden="true"></div><svg id="wheel" class="wheel" viewBox="-110 -110 220 220" aria-label="Wheel"></svg></div>
+<p id="result" class="result">Press Roll</p>
+<p id="draw" class="draw"></p>
+<div id="actions" class="actions">
+<button id="roll" class="roll" type="button">Roll</button>
+<div id="wheelTools" class="wheeltools" hidden><button id="editWheel" class="ghost" type="button">Edit wheel</button><button id="shareWheel" class="ghost" type="button">Share wheel</button></div>
+<div id="stepper" class="stepper" role="group" aria-label="Number of dice">
+<button type="button" data-step="-1" aria-label="Fewer dice">−</button>
+<label><input id="count" type="number" min="1" max="100" value="1" inputmode="numeric" aria-label="Number of dice"><span id="countWord">die</span></label>
+<button type="button" data-step="1" aria-label="More dice">+</button>
+</div>
+</div>
+<div id="verifyView" class="vview" hidden>
+<div id="vvBody"></div>
+<button id="vvBack" class="roll small-roll" type="button">Back</button>
+</div>
+</section>
+<section class="below">
+<label class="seedrow" for="publicSeed"><span>Seed</span><input id="publicSeed" maxlength="64" spellcheck="false" autocomplete="off" value="petluck" aria-label="Public seed"></label>
+<div class="recent"><span class="lbl">Recent</span><div id="recent" class="chips"><span class="none">No rolls yet</span></div></div>
+<form id="checkForm" class="check">
+<label for="checkRound">Check a roll</label>
+<input id="checkRound" type="number" min="1" inputmode="numeric" placeholder="Draw #">
+<button type="submit" class="ghost">Check</button>
+</form>
+</section>
+</main>
+<footer>
+<a class="ghbtn" href="https://github.com/fairdice-live/fairdice-live.github.io" rel="noopener" target="_blank"><svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>View the public site code on GitHub</a>
+<p class="credit">Public randomness by <a href="https://drand.love" rel="noopener">drand</a> · <a id="commit" href="https://github.com/fairdice-live/fairdice-live.github.io/commits/main" rel="noopener">commit</a></p>
+</footer>
+<dialog id="fair" class="drawer" aria-labelledby="fairTitle">
+<div class="dhead"><h2 id="fairTitle">Provably fair</h2><button id="closeFair" class="x" type="button" aria-label="Close">✕</button></div>
+<div class="dbody">
+<section>
+<h3>Mode</h3>
+<label class="opt"><input type="radio" name="mode" value="public" checked><span><b>Public draw (drand)</b> — default. Each roll uses a random number published by the drand network <i>after</i> Roll is pressed. Nobody, including the streamer, can know or choose it in advance.</span></label>
+<label class="opt"><input type="radio" name="mode" value="private"><span><b>Instant private seed</b> — no waiting, but the secret seed is made by this browser, so it is <i>less trustworthy for streams</i>.</span></label>
+</section>
+<section id="pubInfo">
+<h3>How a public draw works</h3>
+<ol>
+<li>You press Roll. The site notes the latest <a href="https://drand.love" rel="noopener">drand</a> quicknet round, then waits for the <b>next</b> round, which does not exist yet.</li>
+<li>drand is a public network run by universities and companies. It publishes a new signed random number every 3 seconds.</li>
+<li>Each die comes from that number and the public <b>Seed</b> (anyone can change the seed before rolling).</li>
+<li>The site checks that the randomness equals SHA-256 of the round's signature, and links the raw drand data.</li>
+</ol>
+</section>
+<section id="privInfo" hidden>
+<h3>Private seed</h3>
+<p class="muted">Before you roll, the browser makes a secret server seed and shows its hash. Rotate to reveal it and check past rolls.</p>
+<dl class="kv">
+<dt>Server seed hash</dt><dd><code id="hash" class="mono"></code></dd>
+<dt><label for="clientSeed">Client seed</label></dt>
+<dd class="row"><input id="clientSeed" class="mono" maxlength="64" spellcheck="false" autocomplete="off"><button id="newClient" type="button" class="ghost">Random</button></dd>
+<dt>Next nonce</dt><dd><code id="nonce" class="mono"></code></dd>
+</dl>
+<button id="rotate" type="button" class="ghost">Rotate seed &amp; reveal</button>
+<div id="revealed" class="revealed" hidden>
+<dl class="kv">
+<dt>Revealed server seed</dt><dd><code id="revSeed" class="mono"></code></dd>
+<dt>Its SHA-256</dt><dd><code id="revHash" class="mono"></code></dd>
+<dt>Committed hash (before)</dt><dd><code id="revCommit" class="mono"></code> <span id="revOk"></span></dd>
+</dl>
+</div>
+</section>
+<section>
+<h3>History</h3>
+<div class="scroll"><table id="history"><tbody><tr class="empty"><td>No rolls yet.</td></tr></tbody></table></div>
+</section>
+<section id="privVerify" hidden>
+<h3>Verify a private-seed roll</h3>
+<div class="grid">
+<label>Server seed <input id="vSeed" class="mono" spellcheck="false" autocomplete="off"></label>
+<label>Client seed <input id="vClient" class="mono" spellcheck="false" autocomplete="off"></label>
+<label>Nonce <input id="vNonce" type="number" min="0" value="0" inputmode="numeric"></label>
+<label>Dice <input id="vCount" type="number" min="1" max="100" value="1" inputmode="numeric"></label>
+<label>Expected hash <small>(optional)</small> <input id="vHash" class="mono" spellcheck="false" autocomplete="off"></label>
+</div>
+<button id="verify" type="button" class="ghost">Verify</button>
+<div id="vOut" class="vout" aria-live="polite"></div>
+</section>
+<section>
+<h3>The exact formula</h3>
+<pre class="code">Public draw (default):
+randomness = drand quicknet randomness of the round after Roll was pressed
+message    = publicSeed + ":" + dieIndex
+bytes      = HMAC-SHA256(key = randomness, message)   [next block: message + ":1", ":2" …]
+Private seed:
+message    = clientSeed + ":" + nonce + ":" + dieIndex
+bytes      = HMAC-SHA256(key = serverSeed, message)
+for each 4-byte chunk, big-endian v:
+if v &lt; 4294967292:  colorIndex = v % 6;  stop
+colors: 0 Red, 1 Orange, 2 Yellow, 3 Green, 4 Blue, 5 Purple. dieIndex starts at 0.
+Keys and messages are plain text (UTF-8), including the hex randomness.
+
+Wheel (public draw):
+  configHash = SHA-256(canonical slices)
+  canonical  = JSON [[name, color, weight], ...] in wheel order, color lowercase, weight ≥ 1
+  message    = publicSeed + ":wheel:" + configHash
+  pick       = unbiased value in [0, totalWeight) from HMAC-SHA256(key = randomness, message)
+  winner     = the slice whose weight range contains pick, counting slices in order.
+Wheel (private seed): message = clientSeed + ":" + nonce + ":wheel:" + configHash, key = serverSeed.</pre>
+</section>
+<section>
+<h3>Verify outside this site <button id="copySnippet" type="button" class="ghost small-btn">Copy</button></h3>
+<p class="muted">Python 3, standard library only. It fetches the round straight from drand.</p>
+<pre class="code" id="snippet">import hmac, hashlib, json, sys, base64, urllib.request
+# Dice, public draw:   python3 verify.py ROUND [SEED] [DICE]
+# Dice, private seed:  python3 verify.py --private SERVER_SEED CLIENT_SEED NONCE DICE
+# Wheel, public draw:  python3 verify.py --wheel ROUND SEED WHEEL_CODE   (WHEEL_CODE = the w= value in the link)
+# Wheel, private seed: python3 verify.py --wheel-private SERVER_SEED CLIENT_SEED NONCE WHEEL_CODE
+CHAIN = "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971"
+colors = ["Red", "Orange", "Yellow", "Green", "Blue", "Purple"]
+
+def pick(key, msg, n):
+    limit, block = (2**32 // n) * n, 0
+    while True:
+        m = msg if block == 0 else f"{msg}:{block}"
+        b = hmac.new(key.encode(), m.encode(), hashlib.sha256).digest()
+        for j in range(0, 32, 4):
+            v = int.from_bytes(b[j:j+4], "big")
+            if v &lt; limit:
+                return v % n
+        block += 1
+
+def wheel(key, prefix, code):
+    slices = json.loads(base64.urlsafe_b64decode(code + "=" * (-len(code) % 4)))
+    canon = json.dumps([[str(s[0]), str(s[1]).lower(), max(1, int(s[2]))] for s in slices], separators=(",", ":"), ensure_ascii=False)
+    config_hash = hashlib.sha256(canon.encode()).hexdigest()
+    total = sum(max(1, int(s[2])) for s in slices)
+    p = pick(key, prefix + config_hash, total)
+    acc = 0
+    for s in slices:
+        acc += max(1, int(s[2]))
+        if p &lt; acc:
+            return s[0], config_hash
+    return slices[-1][0], config_hash
+
+def drand(rnd):
+    b = json.load(urllib.request.urlopen(f"https://api.drand.sh/{CHAIN}/public/{rnd}", timeout=10))
+    assert b["round"] == rnd
+    ok = hashlib.sha256(bytes.fromhex(b["signature"])).hexdigest() == b["randomness"]
+    print(f"draw #{rnd}: randomness matches signature: {ok}")
+    return b["randomness"]
+
+a = sys.argv[1:]
+if a[:1] == ["--wheel"]:
+    rnd, seed, code = int(a[1]), a[2], a[3]
+    name, ch = wheel(drand(rnd), seed + ":wheel:", code)
+    print(f"seed {seed!r}, wheel {ch[:12]}: winner = {name}")
+elif a[:1] == ["--wheel-private"]:
+    seed, client, nonce, code = a[1], a[2], int(a[3]), a[4]
+    print("sha256(server_seed) =", hashlib.sha256(seed.encode()).hexdigest())
+    name, ch = wheel(seed, f"{client}:{nonce}:wheel:", code)
+    print(f"wheel {ch[:12]}: winner = {name}")
+elif a[:1] == ["--private"]:
+    seed, client, nonce, dice = a[1], a[2], int(a[3]), int(a[4]) if len(a) &gt; 4 else 1
+    print("sha256(server_seed) =", hashlib.sha256(seed.encode()).hexdigest())
+    out = [colors[pick(seed, f"{client}:{nonce}:{i}", 6)] for i in range(dice)]
+    print(f"seed {client!r}:", ", ".join(out))
+else:
+    rnd = int(a[0]) if a else int(input("Draw #: "))
+    seed = a[1] if len(a) &gt; 1 else "petluck"
+    dice = int(a[2]) if len(a) &gt; 2 else 1
+    r = drand(rnd)
+    out = [colors[pick(r, f"{seed}:{i}", 6)] for i in range(dice)]
+    print(f"seed {seed!r}:", ", ".join(out))</pre>
+</section>
+</div>
+</dialog>
+<dialog id="editor" class="drawer" aria-labelledby="edTitle">
+<div class="dhead"><h2 id="edTitle">Edit wheel</h2><button id="closeEditor" class="x" type="button" aria-label="Close">✕</button></div>
+<div class="dbody">
+<div class="edhead"><span>Slice</span><span>Weight</span><span></span></div>
+<div id="sliceList" class="slices"></div>
+<div class="row edbtns"><button id="addSlice" class="ghost" type="button">+ Add slice</button><button id="resetWheel" class="ghost" type="button">Reset</button><button id="shareWheel2" class="ghost" type="button">Share wheel</button></div>
+<p class="muted">Weight sets how big a slice is and how often it wins. Weight 2 wins twice as often as weight 1.</p>
+<p id="shareOut" class="mono shareout" hidden></p>
+</div>
+</dialog>
+<script src="fair.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
