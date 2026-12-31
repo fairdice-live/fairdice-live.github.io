@@ -229,17 +229,12 @@ img,svg,canvas{max-width:100%}
 .streampop p{margin:8px 0 0;color:var(--muted);font-size:12px;line-height:1.35}
 html.streamer h1,
 html.streamer #mute,
-html.streamer #openFair,
 html.streamer .tabs,
-html.streamer #dice,
-html.streamer #wheelBox,
-html.streamer #result,
-html.streamer #draw,
 html.streamer #stepper,
-html.streamer #wheelTools,
-html.streamer .below,
-html.streamer footer,
-html.streamer #verifyView{filter:blur(7px)}
+html.streamer #wheelTools{filter:blur(6px)}
+html.streamer #dice,
+html.streamer #wheelBox{filter:blur(18px)}
+html.streamer #result{filter:blur(14px)}
 html.streamer.reveal #dice,
 html.streamer.reveal #wheelBox,
 html.streamer.reveal #result{filter:none}
