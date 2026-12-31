@@ -178,18 +178,119 @@ return counts.map(function (c, i) { return c ? C[i].name + ' ×' + c : null; }).
 function verifyLink(h) {
 return location.origin + location.pathname + '?verify=' + h.round + '&seed=' + encodeURIComponent(h.seed) + '&dice=' + h.results.length;
 }
+
+// ---- drand BLS signature verification (vendor/bls.js, lazy-loaded) ----
+var blsPromise = null;
+function loadBLS() {
+if (window.DrandBLS && window.DrandBLS.verifyBeacon) return Promise.resolve(window.DrandBLS);
+if (blsPromise) return blsPromise;
+blsPromise = new Promise(function (resolve, reject) {
+var s = document.createElement('script');
+s.src = 'vendor/bls.js?v=314d74e'; s.async = true;
+s.onload = function () { if (window.DrandBLS && window.DrandBLS.verifyBeacon) resolve(window.DrandBLS); else { blsPromise = null; reject(new Error('verifier missing')); } };
+s.onerror = function () { blsPromise = null; reject(new Error('verifier failed to load')); };
+document.head.appendChild(s);
+});
+return blsPromise;
+}
+function scheduleBLS() {
+var go = function () { loadBLS().catch(function () {}); };
+if (window.requestIdleCallback) requestIdleCallback(go, { timeout: 1500 }); else setTimeout(go, 200);
+}
+// Full check of a beacon for the round we asked for. Never throws. ok=false means INVALID.
+async function checkBeacon(b, round) {
+var hashOk = false;
+try { hashOk = await F.randomnessMatches(b && b.signature, b && b.randomness); } catch (e) {}
+try {
+var B = await loadBLS();
+var t0 = performance.now();
+var r = B.verifyBeacon(b, round);
+r.ms = performance.now() - t0;
+if (!hashOk) { r.ok = false; r.reason = r.reason || 'randomness is not SHA-256 of the signature'; }
+window.__lastBls = { round: round, ok: r.ok, ms: r.ms, reason: r.reason, checks: r.checks };
+return r;
+} catch (e) {
+return { ok: false, reason: 'signature verifier could not be loaded', checks: {}, ms: 0 };
+}
+}
+function sigBadge(h) {
+var st = h.bls || 'pending';
+var cls = st === 'ok' ? 'sigstat ok' : st === 'bad' ? 'sigstat bad' : 'sigstat pending';
+var txt = st === 'ok' ? '\u2713 Signature verified' : st === 'bad' ? '\u2717 Invalid signature' : 'Checking signature\u2026';
+var s = el('span', cls, txt);
+s.setAttribute('role', 'status');
+if (st === 'bad' && h.blsReason) s.title = h.blsReason;
+if (st === 'ok') s.title = 'drand quicknet BLS signature verified against the pinned chain public key';
+return s;
+}
+function isInvalid(h) { return !!h && h.mode === 'public' && h.bls === 'bad'; }
+function markInvalidDice() {
+var dice = $('dice').children;
+for (var i = 0; i < dice.length; i++) { dice[i].classList.add('invalid'); dice[i].title = 'Invalid signature'; }
+var r = $('result');
+r.classList.remove('many'); r.style.color = '';
+r.innerHTML = '<span class="invalid-result">INVALID</span><span class="invalid-why">drand signature did not verify</span>';
+}
+function markInvalidWheel() {
+$('wheelBox').classList.add('invalid');
+var r = $('result');
+r.classList.remove('many'); r.style.color = '';
+r.innerHTML = '<span class="invalid-result">INVALID</span><span class="invalid-why">drand signature did not verify</span>';
+}
+function refreshSig(h) {
+save();
+if (verifying) return;
+if (game === 'wheel') {
+if (wheelHistory[0] === h) {
+showWheelDraw(h);
+if (isInvalid(h)) markInvalidWheel();
+}
+renderWheelRecent(); renderWheelHistory();
+} else {
+if (history[0] === h) {
+showDraw(h);
+if (isInvalid(h)) markInvalidDice();
+}
+renderRecent(); renderHistory();
+}
+}
+function verifyLater(h, b) {
+checkBeacon(b, h.round).then(function (r) {
+h.bls = r.ok ? 'ok' : 'bad';
+h.blsReason = r.reason || '';
+refreshSig(h);
+});
+}
+function beaconFor(h) {
+if (h.signature && h.randomness) return Promise.resolve({ round: h.round, signature: h.signature, randomness: h.randomness });
+return drandGet(String(h.round));
+}
+function recheckHistory() {
+history.concat(wheelHistory).forEach(function (h) {
+if (!h || h.mode !== 'public' || h.bls === 'ok' || h.bls === 'bad') return;
+h.bls = 'pending';
+beaconFor(h).then(function (b) {
+if (!b) throw new Error('missing');
+h.signature = b.signature; h.randomness = b.randomness;
+return checkBeacon(b, h.round);
+}).then(function (r) { h.bls = r.ok ? 'ok' : 'bad'; h.blsReason = r.reason || ''; refreshSig(h); },
+function () { h.bls = 'pending'; });
+});
+}
+
 function rawLink(round) { return HOSTS[0] + CHAIN + '/public/' + round; }
 function showDraw(h) {
 var d = $('draw');
 d.textContent = '';
 if (!h) return;
 if (h.mode === 'public') {
-var a = el('a', 'drawnum', 'Draw #' + h.round + (h.sigOk ? ' ✓' : ''));
+var a = el('a', 'drawnum' + (isInvalid(h) ? ' invalid' : ''), 'Draw #' + h.round);
 a.href = verifyLink(h); a.title = 'Open the verification for this roll';
 d.appendChild(a);
 var c = el('button', 'copylink', 'Copy link'); c.type = 'button';
 c.onclick = function () { copy(verifyLink(h), c, 'Copy link'); };
 d.appendChild(c);
+d.appendChild(sigBadge(h));
 } else {
 d.appendChild(el('span', 'drawnum priv', 'Private seed · nonce ' + h.nonce));
 }
@@ -203,6 +304,7 @@ var chip = el(h.mode === 'public' ? 'a' : 'span', 'chip');
 if (h.mode === 'public') { chip.href = verifyLink(h); chip.title = 'Draw #' + h.round + ' · seed ' + h.seed; }
 else chip.title = 'Private seed · nonce ' + h.nonce;
 chip.appendChild(miniDice(h.results));
+if (isInvalid(h)) { chip.classList.add('invalid'); chip.appendChild(el('span', 'invtag', 'INVALID')); chip.title += ' · INVALID: drand signature did not verify'; }
 box.appendChild(chip);
 });
 }
@@ -215,7 +317,9 @@ var tr = el('tr');
 var td1 = el('td'); td1.appendChild(miniDice(h.results)); td1.appendChild(el('span', 'hname', describe(h.results)));
 var td2 = el('td', 'mono', h.mode === 'public' ? '#' + h.round + ' · ' + h.seed : 'private · nonce ' + h.nonce);
 var td3 = el('td');
+if (h.mode === 'public') td2.appendChild(sigBadge(h));
 if (h.mode === 'public') { var a = el('a', 'ghost small-btn', 'Verify'); a.href = verifyLink(h); td3.appendChild(a); }
+if (isInvalid(h)) td1.appendChild(el('span', 'invtag', 'INVALID'));
 else { var b = el('button', 'ghost small-btn', 'Verify'); b.type = 'button'; b.onclick = function () { fillVerify(h); }; td3.appendChild(b); }
 tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3);
 tb.appendChild(tr);
@@ -288,9 +392,8 @@ var target = await nextRound();
 $('draw').textContent = '';
 $('draw').appendChild(el('span', 'drawnum pending', 'Draw #' + target));
 var b = await waitForRound(target);
-var sigOk = await F.randomnessMatches(b.signature, b.randomness);
 var results = await F.rollPublic(b.randomness, seed, n);
-h = { mode: 'public', round: target, seed: seed, results: results, randomness: b.randomness, sigOk: sigOk, t: Date.now() };
+h = { mode: 'public', round: target, seed: seed, results: results, randomness: b.randomness, signature: b.signature, bls: 'pending', t: Date.now() };
 } else {
 var cs = ($('clientSeed').value || '').trim() || state.clientSeed;
 if (cs !== state.clientSeed) { state.clientSeed = cs; state.nonce = 0; }
@@ -320,6 +423,7 @@ showResult(h.results);
 setTimeout(revealResult, 560);
 showDraw(h);
 history.unshift(h);
+verifyLater(h, b);
 if (history.length > 20) history.pop();
 save();
 renderRecent(); renderHistory(); showPrivate();
@@ -386,6 +490,7 @@ document.querySelectorAll('input[name=mode]').forEach(function (r) { r.checked =
 $('pubInfo').hidden = state.mode !== 'public';
 $('privInfo').hidden = state.mode !== 'private';
 $('privVerify').hidden = state.mode !== 'private';
+var adv = $('advancedMode'); if (adv && state.mode === 'private') adv.open = true;
 $('publicSeed').closest('.seedrow').classList.toggle('dim', state.mode === 'private');
 }
 async function showVerify(round, seed, n) {
@@ -398,7 +503,6 @@ try {
 var b = await drandGet(String(round));
 body.textContent = '';
 if (!b) { body.appendChild(el('p', 'vtitle bad', 'Draw #' + round + ' is not published yet.')); return; }
-var sigOk = await F.randomnessMatches(b.signature, b.randomness);
 var results = await F.rollPublic(b.randomness, seed, n);
 body.appendChild(el('p', 'veyebrow', 'Draw #' + round + ' · seed “' + seed + '” · ' + n + (n === 1 ? ' die' : ' dice')));
 var box = el('div', 'dice vdice'); body.appendChild(box);
@@ -407,8 +511,13 @@ results.forEach(function (r, i) { var d = dieEl(r); d.classList.add('land'); d.s
 requestAnimationFrame(function () { layout(box, n); });
 var res = el('p', 'result'); body.appendChild(res);
 var saved = $('result'); saved.id = 'resultSaved'; res.id = 'result'; showResult(results); res.id = 'resultSaved'; saved.id = 'result';
-var st = el('p', sigOk ? 'vstatus ok' : 'vstatus bad', sigOk ? '✓ drand randomness matches its signature' : '✗ randomness does not match signature');
+var st = el('p', 'vstatus sigstat pending', 'Checking signature…');
 body.appendChild(st);
+finishVerify(st, b, round, function () {
+box.querySelectorAll('.die').forEach(function (d) { d.classList.add('invalid'); });
+res.classList.remove('many'); res.style.color = '';
+res.innerHTML = '<span class="invalid-result">INVALID</span><span class="invalid-why">drand signature did not verify</span>';
+});
 var links = el('p', 'vlinks');
 var raw = el('a', '', 'Raw drand data'); raw.href = rawLink(round); raw.rel = 'noopener'; raw.target = '_blank';
 var alt = el('a', '', 'mirror'); alt.href = HOSTS[1] + CHAIN + '/public/' + round; alt.rel = 'noopener'; alt.target = '_blank';
@@ -420,6 +529,19 @@ layout(box, n);
 body.textContent = '';
 body.appendChild(el('p', 'vtitle bad', 'Could not reach drand. Try again.'));
 }
+}
+function finishVerify(st, b, round, onInvalid) {
+checkBeacon(b, round).then(function (r) {
+if (r.ok) {
+st.className = 'vstatus sigstat ok';
+st.textContent = '✓ Signature verified';
+st.title = 'BLS signature checked against the pinned drand quicknet public key; randomness = SHA-256(signature); round and timing match.';
+} else {
+st.className = 'vstatus sigstat bad';
+st.textContent = '✗ Invalid signature' + (r.reason ? ' — ' + r.reason : '');
+onInvalid();
+}
+});
 }
 function leaveVerify() {
 verifying = false;
@@ -598,12 +720,13 @@ var d = $('draw');
 d.textContent = '';
 if (!h) return;
 if (h.mode === 'public') {
-var a = el('a', 'drawnum', 'Draw #' + h.round + (h.sigOk ? ' ✓' : ''));
+var a = el('a', 'drawnum' + (isInvalid(h) ? ' invalid' : ''), 'Draw #' + h.round);
 a.href = wheelLink(h); a.title = 'Open the verification for this spin';
 d.appendChild(a);
 var c = el('button', 'copylink', 'Copy link'); c.type = 'button';
 c.onclick = function () { copy(wheelLink(h), c, 'Copy link'); };
 d.appendChild(c);
+d.appendChild(sigBadge(h));
 } else d.appendChild(el('span', 'drawnum priv', 'Private seed · nonce ' + h.nonce));
 }
 function renderWheelRecent() {
@@ -614,7 +737,8 @@ wheelHistory.slice(0, 12).forEach(function (h) {
 var chip = el(h.mode === 'public' ? 'a' : 'span', 'chip wchip');
 if (h.mode === 'public') chip.href = wheelLink(h);
 var m = el('i', 'mini'); m.style.setProperty('--c', h.slices[h.winner][1]); chip.appendChild(m);
-chip.appendChild(el('span', 'wlabel', h.slices[h.winner][0] || '—'));
+chip.appendChild(el('span', 'wlabel', isInvalid(h) ? 'INVALID' : (h.slices[h.winner][0] || '—')));
+if (isInvalid(h)) { chip.classList.add('invalid'); chip.title += ' · INVALID: drand signature did not verify'; }
 chip.title = (h.mode === 'public' ? 'Draw #' + h.round + ' · seed ' + h.seed : 'Private seed · nonce ' + h.nonce);
 box.appendChild(chip);
 });
@@ -628,7 +752,9 @@ var tr = el('tr');
 var td1 = el('td'); var m = el('i', 'mini'); m.style.setProperty('--c', h.slices[h.winner][1]); td1.appendChild(m); td1.appendChild(el('span', 'hname', h.slices[h.winner][0]));
 var td2 = el('td', 'mono', h.mode === 'public' ? '#' + h.round + ' · ' + h.seed : 'private · nonce ' + h.nonce);
 var td3 = el('td');
+if (h.mode === 'public') td2.appendChild(sigBadge(h));
 if (h.mode === 'public') { var a = el('a', 'ghost small-btn', 'Verify'); a.href = wheelLink(h); td3.appendChild(a); }
+if (isInvalid(h)) td1.appendChild(el('span', 'invtag', 'INVALID'));
 tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3);
 tb.appendChild(tr);
 });
@@ -644,6 +770,7 @@ $('draw').textContent = '';
 $('result').style.color = '';
 $('roll').disabled = true;
 startWheelSpin();
+$('wheelBox').classList.remove('invalid');
 try {
 var h, win;
 if (mode === 'public') {
@@ -652,9 +779,8 @@ var target = await nextRound();
 $('draw').textContent = '';
 $('draw').appendChild(el('span', 'drawnum pending', 'Draw #' + target));
 var b = await waitForRound(target);
-var sigOk = await F.randomnessMatches(b.signature, b.randomness);
 win = await F.spinWheel(b.randomness, seed, objs(slices));
-h = { mode: 'public', round: target, seed: seed, slices: slices, winner: win.index, sigOk: sigOk, t: Date.now() };
+h = { mode: 'public', round: target, seed: seed, slices: slices, winner: win.index, randomness: b.randomness, signature: b.signature, bls: 'pending', t: Date.now() };
 } else {
 var nonce = state.nonce;
 win = await F.spinWheelPrivate(state.serverSeed, state.clientSeed, nonce, objs(slices));
@@ -669,6 +795,7 @@ revealResult();
 tickSlices = null;
 showWheelDraw(h);
 wheelHistory.unshift(h);
+verifyLater(h, b);
 if (wheelHistory.length > 20) wheelHistory.pop();
 state.wheelHistory = wheelHistory;
 save();
@@ -690,6 +817,7 @@ var w = game === 'wheel';
 $('tabDice').setAttribute('aria-selected', String(!w)); $('tabWheel').setAttribute('aria-selected', String(w));
 $('tabDice').classList.toggle('on', !w); $('tabWheel').classList.toggle('on', w);
 $('wheelBox').hidden = !w; $('dice').hidden = w;
+$('wheelBox').classList.remove('invalid');
 $('wheelTools').hidden = !w;
 $('stepper').hidden = w;
 $('roll').textContent = w ? 'Spin' : 'Roll';
@@ -745,7 +873,6 @@ try {
 var b = await drandGet(String(round));
 body.textContent = '';
 if (!b) { body.appendChild(el('p', 'vtitle bad', 'Draw #' + round + ' is not published yet.')); return; }
-var sigOk = await F.randomnessMatches(b.signature, b.randomness);
 var win = await F.spinWheel(b.randomness, seed, objs(slices));
 body.appendChild(el('p', 'veyebrow', 'Draw #' + round + ' · seed “' + seed + '” · wheel ' + win.hash.slice(0, 8)));
 var box = el('div', 'wheelbox vwheel');
@@ -757,7 +884,13 @@ drawWheel(slices, svg);
 svg.style.transform = 'rotate(' + (((360 - sliceCenter(slices, win.index)) % 360)) + 'deg)';
 var res = el('p', 'result', (slices[win.index][0] || '—').toUpperCase()); res.style.color = resultInk(slices[win.index][1]);
 body.appendChild(res);
-body.appendChild(el('p', sigOk ? 'vstatus ok' : 'vstatus bad', sigOk ? '✓ drand randomness matches its signature' : '✗ randomness does not match signature'));
+var wst = el('p', 'vstatus sigstat pending', 'Checking signature…');
+body.appendChild(wst);
+finishVerify(wst, b, round, function () {
+box.classList.add('invalid');
+res.style.color = '';
+res.innerHTML = '<span class="invalid-result">INVALID</span><span class="invalid-why">drand signature did not verify</span>';
+});
 var links = el('p', 'vlinks');
 var raw = el('a', '', 'Raw drand data'); raw.href = rawLink(round); raw.rel = 'noopener'; raw.target = '_blank';
 var alt = el('a', '', 'mirror'); alt.href = HOSTS[1] + CHAIN + '/public/' + round; alt.rel = 'noopener'; alt.target = '_blank';
@@ -784,6 +917,8 @@ var q = new URLSearchParams(location.search);
 if (q.has('wheel')) { var sw = decodeWheel(q.get('wheel')); if (sw) { wheel = sw; state.wheel = wheel; } }
 if (q.has('w') || q.has('wheel') || state.game === 'wheel') game = 'wheel';
 setGame(game);
+scheduleBLS();
+recheckHistory();
 $('tabDice').onclick = function () { if (!busy) setGame('dice'); };
 $('tabWheel').onclick = function () { if (!busy) setGame('wheel'); };
 $('editWheel').onclick = openEditor;

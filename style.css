@@ -238,3 +238,31 @@ html.streamer #result{filter:blur(14px)}
 html.streamer.reveal #dice,
 html.streamer.reveal #wheelBox,
 html.streamer.reveal #result{filter:none}
+
+/* ---- BLS signature status ---- */
+.sigstat{font-size:clamp(11px,1.7dvh,13px);font-weight:800;white-space:nowrap;letter-spacing:.01em}
+.sigstat.ok{color:#3ddc84}
+.sigstat.bad{color:#ff5a55}
+.sigstat.pending{color:var(--muted);font-weight:700}
+.draw .sigstat{flex:none}
+.drawnum.invalid{color:#ff5a55;text-decoration:line-through}
+td .sigstat{display:block;margin-top:2px}
+.vstatus.sigstat{font-size:17px}
+.vstatus.sigstat.bad{font-size:18px}
+.invalid-result{display:block;color:#ff4d49;font-weight:900;letter-spacing:.04em}
+.invalid-why{display:block;color:#ff8a86;font-size:.55em;font-weight:700;margin-top:2px}
+.die.invalid{outline:3px solid #ff4d49;outline-offset:2px;border-radius:18%;filter:grayscale(.7)}
+.wheelbox.invalid{outline:3px solid #ff4d49;outline-offset:4px;border-radius:50%;filter:grayscale(.7)}
+.chip.invalid{border-color:#ff4d49;background:#3a1416}
+.invtag{color:#ff6b66;font-weight:900;font-size:11px;margin-left:3px}
+details.advanced{margin-top:10px;border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+details.advanced summary{cursor:pointer;font-weight:800;color:var(--muted)}
+details.advanced[open] summary{margin-bottom:8px}
+details.advanced h3{margin-top:12px}
+.modesum{margin:6px 0 0}
+@media (max-width:400px){
+.draw{gap:6px}
+.draw .drawnum{font-size:14px;white-space:nowrap}
+.draw .copylink{padding-left:6px;padding-right:6px;font-size:11px}
+.draw .sigstat{font-size:11px}
+}
