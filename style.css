@@ -217,3 +217,29 @@ img,svg,canvas{max-width:100%}
   .die.land .face,.die.rolling .face{animation:fadein .18s ease both!important}
   @keyframes fadein{from{opacity:.35}to{opacity:1}}
 }
+
+/* ---- streamer mode: frosted blur on static containers ---- */
+.streamerwrap{position:relative;display:flex;align-items:center}
+.streambtn{display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
+.streambtn[aria-pressed="true"]{color:#9ec1ff;border-color:#3d5f9c;background:#15233d}
+.streampop{position:absolute;top:calc(100% + 8px);right:0;z-index:20;width:230px;background:#141925;border:1px solid #2c364a;border-radius:12px;padding:10px 12px;box-shadow:0 10px 30px rgba(0,0,0,.45);text-align:left}
+.streampop strong{display:block;font-size:14px;margin-bottom:8px}
+.streamopt{display:flex;gap:8px;align-items:center;font-size:14px;font-weight:700;cursor:pointer}
+.streamopt input{width:16px;height:16px;accent-color:var(--accent)}
+.streampop p{margin:8px 0 0;color:var(--muted);font-size:12px;line-height:1.35}
+html.streamer h1,
+html.streamer #mute,
+html.streamer #openFair,
+html.streamer .tabs,
+html.streamer #dice,
+html.streamer #wheelBox,
+html.streamer #result,
+html.streamer #draw,
+html.streamer #stepper,
+html.streamer #wheelTools,
+html.streamer .below,
+html.streamer footer,
+html.streamer #verifyView{filter:blur(7px)}
+html.streamer.reveal #dice,
+html.streamer.reveal #wheelBox,
+html.streamer.reveal #result{filter:none}
