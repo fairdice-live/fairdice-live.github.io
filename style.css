@@ -200,3 +200,20 @@ img,svg,canvas{max-width:100%}
 
 .dice{align-items:center}
 .wheelbox{align-items:center}
+
+/* ---- stream-friendly roll: calm wait, one short drop-in landing ---- */
+.face{will-change:transform,opacity}
+.dice.waiting{animation:calm 2.6s ease-in-out infinite;will-change:opacity}
+@keyframes calm{0%,100%{opacity:1}50%{opacity:.78}}
+.die.rolling .face{animation:none}
+.die.land .face{animation:drop .34s cubic-bezier(.2,.75,.25,1.2) both;animation-delay:var(--delay,0ms);will-change:transform,opacity}
+@keyframes drop{0%{transform:translateY(-8px) scale(.85);opacity:.35}68%{transform:translateY(0) scale(1.05);opacity:1}100%{transform:translateY(0) scale(1);opacity:1}}
+.dice{align-items:flex-end;align-content:flex-end;padding-bottom:2px}
+.wheel .wheelrot{transform-box:view-box;transform-origin:0px 0px;will-change:transform}
+.roll.waiting::after{content:''}
+.roll.waiting{position:relative}
+@media (prefers-reduced-motion:reduce){
+  .dice.waiting{animation:none}
+  .die.land .face,.die.rolling .face{animation:fadein .18s ease both!important}
+  @keyframes fadein{from{opacity:.35}to{opacity:1}}
+}

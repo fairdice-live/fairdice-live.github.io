@@ -226,16 +226,9 @@ throw new Error('drand timeout');
 var animTimer = null;
 function startAnim() {
 stopAnim();
-animTimer = setInterval(function () {
-var dice = $('dice').children;
-for (var i = 0; i < dice.length; i++) {
-dice[i].classList.remove('idle');
-faceOf(dice[i]).style.setProperty('--c', C[Math.floor(Math.random() * 6)].hex);
+$('dice').classList.add('waiting');
 }
-sndTick();
-}, 90);
-}
-function stopAnim() { if (animTimer) { clearInterval(animTimer); animTimer = null; } }
+function stopAnim() { if (animTimer) { clearInterval(animTimer); animTimer = null; } $('dice').classList.remove('waiting'); }
 function setWaiting(on) {
 $('roll').disabled = on;
 $('roll').classList.toggle('waiting', on);
@@ -249,7 +242,7 @@ $('count').value = n; setCountWord(n);
 var mode = state.mode === 'private' ? 'private' : 'public';
 var seed = publicSeed();
 $('publicSeed').value = seed;
-renderDice(null, n, 'rolling');
+renderDice(null, n);
 startAnim();
 $('draw').textContent = '';
 var started = performance.now();
@@ -278,11 +271,19 @@ h = { mode: 'private', nonce: nonce, results: res2, clientSeed: state.clientSeed
 state.nonce = nonce + 1;
 }
 stopAnim();
-renderDice(h.results, n, 'land');
+renderDice(null, n, 'land');
 var landed = $('dice').children;
 for (var li = 0; li < landed.length; li++) {
-landed[li].style.setProperty('--delay', Math.min(li * 70, 280) + 'ms');
-(function (k) { setTimeout(sndLand, Math.min(k * 70, 280) + 420); })(li);
+var delay = Math.min(li * 50, 250);
+landed[li].style.setProperty('--delay', delay + 'ms');
+(function (k, d, node) {
+setTimeout(function () {
+node.classList.remove('idle');
+faceOf(node).style.setProperty('--c', C[h.results[k]].hex);
+node.title = C[h.results[k]].name;
+}, d + 150);
+setTimeout(sndLand, d + 240);
+})(li, delay, landed[li]);
 }
 showResult(h.results);
 showDraw(h);
@@ -446,14 +447,16 @@ function drawWheel(slices, svg) {
 svg = svg || $('wheel');
 sizeWheelBox(svg.parentElement);
 svg.textContent = '';
+var rotor = svgEl('g', { 'class': 'wheelrot' });
+svg.appendChild(rotor);
 var total = slices.reduce(function (a, s) { return a + s[2]; }, 0), start = 0;
-svg.appendChild(svgEl('circle', { r: 106, fill: '#0d1119', stroke: '#2c364a', 'stroke-width': 3 }));
+rotor.appendChild(svgEl('circle', { r: 106, fill: '#0d1119', stroke: '#2c364a', 'stroke-width': 3 }));
 slices.forEach(function (s) {
 var span = 360 * s[2] / total, end = start + span;
 var p1 = pt(100, start), p2 = pt(100, end);
 var d = slices.length === 1 || span >= 359.99 ? 'M0,-100A100,100 0 1 1 0,100A100,100 0 1 1 0,-100Z'
 : 'M0,0L' + p1[0].toFixed(3) + ',' + p1[1].toFixed(3) + 'A100,100 0 ' + (span > 180 ? 1 : 0) + ',1 ' + p2[0].toFixed(3) + ',' + p2[1].toFixed(3) + 'Z';
-svg.appendChild(svgEl('path', { d: d, fill: s[1], stroke: '#0d1119', 'stroke-width': slices.length > 1 ? 1.2 : 0 }));
+rotor.appendChild(svgEl('path', { d: d, fill: s[1], stroke: '#0d1119', 'stroke-width': slices.length > 1 ? 1.2 : 0 }));
 if (span >= 8 || slices.length <= 2) {
 var mid = start + span / 2;
 var size = Math.min(13, Math.max(6.5, span * 0.42), 150 / Math.max(3, s[0].length) * 1.1);
@@ -463,7 +466,7 @@ t.setAttribute('transform', 'rotate(' + mid.toFixed(2) + ') translate(0,-60)' + 
 var label = s[0] || '—';
 if (label.length > 14) label = label.slice(0, 13) + '…';
 t.textContent = label;
-svg.appendChild(t);
+rotor.appendChild(t);
 }
 start = end;
 });
@@ -481,7 +484,7 @@ svg.style.width = s + 'px'; svg.style.height = s + 'px';
 var ptr = box.querySelector('.pointer');
 if (ptr) ptr.style.top = ((box.clientHeight + parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)) / 2 - s / 2 - 20) + 'px';
 }
-function setWheelRot(deg) { wheelRot = deg; $('wheel').style.transform = 'rotate(' + deg + 'deg)'; }
+function setWheelRot(deg) { wheelRot = deg; var g = $('wheel').querySelector('.wheelrot'); if (g) g.style.transform = 'rotate(' + deg + 'deg)'; }
 function sliceCenter(slices, idx) {
 var total = slices.reduce(function (a, s) { return a + s[2]; }, 0), start = 0;
 for (var i = 0; i < idx; i++) start += 360 * slices[i][2] / total;
@@ -490,7 +493,7 @@ return start + 180 * slices[idx][2] / total;
 // Land with the winning slice under the top pointer, after several full turns.
 var tickSlices = null, lastTickIdx = null, tickRAF = 0;
 function wheelAngleNow() {
-var t = getComputedStyle($('wheel')).transform;
+var g = $('wheel').querySelector('.wheelrot'); var t = g ? getComputedStyle(g).transform : 'none';
 if (!t || t === 'none') return wheelRot;
 var m = t.match(/matrix\(([^)]+)\)/);
 if (!m) return wheelRot;
@@ -526,10 +529,10 @@ var delta = (target - cur + 360) % 360;
 var end = wheelRot + 360 * 4 + delta;
 var svg = $('wheel');
 tickSlices = slices;
-svg.style.transition = 'transform 3.4s cubic-bezier(.16,.84,.22,1)';
+var g = svg.querySelector('.wheelrot'); if (g) g.style.transition = 'transform 3.4s cubic-bezier(.15,.72,.12,1)';
 requestAnimationFrame(function () { setWheelRot(end); });
 watchWheelTicks();
-setTimeout(function () { stopWheelTicks(); svg.style.transition = ''; setWheelRot(((end % 360) + 360) % 360); sndDing(); res(); }, 3500);
+setTimeout(function () { stopWheelTicks(); var g2 = svg.querySelector('.wheelrot'); if (g2) g2.style.transition = ''; setWheelRot(((end % 360) + 360) % 360); sndDing(); res(); }, 3500);
 });
 }
 var spinTimer = null, spinVel = 0;
@@ -538,14 +541,16 @@ stopWheelSpin();
 tickSlices = wheel; lastTickIdx = null;
 var last = performance.now();
 spinVel = 0;
-spinTimer = setInterval(function () {
-var now = performance.now(), dt = (now - last) / 1000; last = now;
-spinVel = Math.min(540, spinVel + 900 * dt);
+var step = function (now) {
+var dt = Math.min(0.05, (now - last) / 1000); last = now;
+spinVel = Math.min(420, spinVel + 700 * dt);
 setWheelRot(wheelRot + spinVel * dt);
 wheelTickCheck();
-}, 16);
+spinTimer = requestAnimationFrame(step);
+};
+spinTimer = requestAnimationFrame(step);
 }
-function stopWheelSpin() { if (spinTimer) { clearInterval(spinTimer); spinTimer = null; } }
+function stopWheelSpin() { if (spinTimer) { cancelAnimationFrame(spinTimer); spinTimer = null; } }
 function wheelLink(h) {
 return location.origin + location.pathname + '?verify=' + h.round + '&seed=' + encodeURIComponent(h.seed) + '&w=' + encodeWheel(h.slices);
 }
