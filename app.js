@@ -186,7 +186,7 @@ if (window.DrandBLS && window.DrandBLS.verifyBeacon) return Promise.resolve(wind
 if (blsPromise) return blsPromise;
 blsPromise = new Promise(function (resolve, reject) {
 var s = document.createElement('script');
-s.src = 'vendor/bls.js?v=314d74e'; s.async = true;
+s.src = 'vendor/bls.js?v=3c8ffb9'; s.async = true;
 s.onload = function () { if (window.DrandBLS && window.DrandBLS.verifyBeacon) resolve(window.DrandBLS); else { blsPromise = null; reject(new Error('verifier missing')); } };
 s.onerror = function () { blsPromise = null; reject(new Error('verifier failed to load')); };
 document.head.appendChild(s);
