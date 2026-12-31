@@ -9,6 +9,55 @@ var LS = 'colordice.v2';
 var state = load() || {};
 var history = Array.isArray(state.history) ? state.history : [];
 var busy = false, verifying = false;
+
+// ---- sound (synthesized, no files) ----
+var MUTE_KEY = 'colordice.muted';
+var muted = false;
+try { muted = localStorage.getItem(MUTE_KEY) === '1'; } catch (e) {}
+var actx = null;
+function audio() {
+if (muted) return null;
+try {
+if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+if (actx.state === 'suspended') actx.resume();
+return actx;
+} catch (e) { return null; }
+}
+function tone(freq, dur, type, gain, when) {
+var ctx = audio(); if (!ctx) return;
+var t = ctx.currentTime + (when || 0);
+var o = ctx.createOscillator(), g = ctx.createGain();
+o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t);
+g.gain.setValueAtTime(0.0001, t);
+g.gain.exponentialRampToValueAtTime(gain || 0.08, t + 0.008);
+g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+o.connect(g); g.connect(ctx.destination);
+o.start(t); o.stop(t + dur + 0.02);
+}
+function noise(dur, gain, freq) {
+var ctx = audio(); if (!ctx) return;
+var n = Math.floor(ctx.sampleRate * dur);
+var buf = ctx.createBuffer(1, n, ctx.sampleRate);
+var data = buf.getChannelData(0);
+for (var i = 0; i < n; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / n);
+var src = ctx.createBufferSource(); src.buffer = buf;
+var f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq || 1800; f.Q.value = 0.8;
+var g = ctx.createGain(); g.gain.value = gain || 0.05;
+src.connect(f); f.connect(g); g.connect(ctx.destination);
+src.start();
+}
+function sndTick() { noise(0.035, 0.045, 2200); }
+function sndLand() { tone(180, 0.09, 'triangle', 0.09); noise(0.05, 0.04, 900); }
+function sndWheelTick() { tone(1400, 0.03, 'square', 0.025); }
+function sndDing() { tone(880, 0.28, 'sine', 0.07); tone(1320, 0.34, 'sine', 0.045, 0.04); }
+function paintMute() {
+var b = $('mute'); if (!b) return;
+b.setAttribute('aria-pressed', muted ? 'true' : 'false');
+b.textContent = muted ? '🔇' : '🔊';
+b.title = muted ? 'Unmute sounds' : 'Mute sounds';
+b.setAttribute('aria-label', b.title);
+}
+
 function load() { try { return JSON.parse(localStorage.getItem(LS) || 'null'); } catch (e) { return null; } }
 function save() { state.history = history; try { localStorage.setItem(LS, JSON.stringify(state)); } catch (e) {} }
 function setCountWord(n) { var w = document.getElementById('countWord'); if (w) w.textContent = n === 1 ? 'die' : 'dice'; }
@@ -17,22 +66,38 @@ function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.cl
 function publicSeed() { return ($('publicSeed').value || '').trim() || 'petluck'; }
 function dieEl(idx, size) {
 var d = el('div', 'die');
+var f = el('div', 'face');
+d.appendChild(f);
 if (size) d.style.setProperty('--s', size + 'px');
-if (idx == null) d.classList.add('idle'); else { d.style.setProperty('--c', C[idx].hex); d.title = C[idx].name; }
+if (idx == null) d.classList.add('idle'); else { f.style.setProperty('--c', C[idx].hex); d.title = C[idx].name; }
 return d;
 }
-function layout(box, n) {
-var w = box.clientWidth || 360, h = box.clientHeight || 300;
-var cols = Math.ceil(Math.sqrt(n * w / h)), best = 0, bc = cols;
-for (var c = Math.max(1, cols - 2); c <= cols + 2; c++) {
-var rows = Math.ceil(n / c), gap = 0.12;
-var s = Math.min(w / (c + (c - 1) * gap), h / (rows + (rows - 1) * gap));
-if (s > best) { best = s; bc = c; }
+function faceOf(d) { return d.querySelector('.face') || d; }
+function softInk(hex) {
+var r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+var mix = function (c) { return Math.round(c * 0.78 + 226 * 0.22).toString(16).padStart(2, '0'); };
+return '#' + mix(r) + mix(g) + mix(b);
 }
-var s = Math.floor(Math.min(best, n === 1 ? 340 : 260));
-box.style.setProperty('--s', s + 'px');
-box.style.setProperty('--cols', Math.min(bc, n));
-box.style.setProperty('--gap', Math.max(4, Math.round(s * 0.12)) + 'px');
+function layout(box, n) {
+var w = box.clientWidth || 360, h = box.clientHeight || 220;
+var s, gap;
+if (n <= 6) {
+gap = n === 1 ? 0 : Math.max(6, Math.round(Math.min(14, w * 0.025)));
+s = Math.floor(Math.min((w - gap * (n - 1)) / n, h * 0.9, n === 1 ? 220 : 168));
+box.classList.add('onerow');
+} else {
+var cols = Math.ceil(Math.sqrt(n * w / Math.max(1, h))), best = 0, bc = cols;
+for (var c = Math.max(1, cols - 2); c <= cols + 2; c++) {
+var rows = Math.ceil(n / c), g = 0.12;
+var cand = Math.min(w / (c + (c - 1) * g), h / (rows + (rows - 1) * g));
+if (cand > best) { best = cand; bc = c; }
+}
+s = Math.floor(Math.min(best, 120));
+gap = Math.max(4, Math.round(s * 0.12));
+box.classList.remove('onerow');
+}
+box.style.setProperty('--s', Math.max(18, s) + 'px');
+box.style.setProperty('--gap', gap + 'px');
 }
 function renderDice(results, n, cls) {
 var box = $('dice');
@@ -57,14 +122,14 @@ r.textContent = '';
 r.classList.toggle('many', results.length > 1);
 if (results.length === 1) {
 r.textContent = C[results[0]].name.toUpperCase();
-r.style.color = C[results[0]].hex;
+r.style.color = softInk(C[results[0]].hex);
 return;
 }
 r.style.color = '';
 if (results.length <= 4) {
 results.forEach(function (x, i) {
 if (i) r.appendChild(document.createTextNode(' · '));
-var s = el('span', '', C[x].name.toUpperCase()); s.style.color = C[x].hex; r.appendChild(s);
+var s = el('span', '', C[x].name.toUpperCase()); s.style.color = softInk(C[x].hex); r.appendChild(s);
 });
 } else {
 var counts = [0, 0, 0, 0, 0, 0];
@@ -72,7 +137,7 @@ results.forEach(function (x) { counts[x]++; });
 counts.forEach(function (c, i) {
 if (!c) return;
 if (r.childNodes.length) r.appendChild(document.createTextNode('  '));
-var s = el('span', '', C[i].name.toUpperCase() + ' ' + c); s.style.color = C[i].hex; r.appendChild(s);
+var s = el('span', '', C[i].name.toUpperCase() + ' ' + c); s.style.color = softInk(C[i].hex); r.appendChild(s);
 });
 }
 }
@@ -163,8 +228,12 @@ function startAnim() {
 stopAnim();
 animTimer = setInterval(function () {
 var dice = $('dice').children;
-for (var i = 0; i < dice.length; i++) { dice[i].classList.remove('idle'); dice[i].style.setProperty('--c', C[Math.floor(Math.random() * 6)].hex); }
-}, 80);
+for (var i = 0; i < dice.length; i++) {
+dice[i].classList.remove('idle');
+faceOf(dice[i]).style.setProperty('--c', C[Math.floor(Math.random() * 6)].hex);
+}
+sndTick();
+}, 90);
 }
 function stopAnim() { if (animTimer) { clearInterval(animTimer); animTimer = null; } }
 function setWaiting(on) {
@@ -210,6 +279,11 @@ state.nonce = nonce + 1;
 }
 stopAnim();
 renderDice(h.results, n, 'land');
+var landed = $('dice').children;
+for (var li = 0; li < landed.length; li++) {
+landed[li].style.setProperty('--delay', Math.min(li * 70, 280) + 'ms');
+(function (k) { setTimeout(sndLand, Math.min(k * 70, 280) + 420); })(li);
+}
 showResult(h.results);
 showDraw(h);
 history.unshift(h);
@@ -415,6 +489,36 @@ for (var i = 0; i < idx; i++) start += 360 * slices[i][2] / total;
 return start + 180 * slices[idx][2] / total;
 }
 // Land with the winning slice under the top pointer, after several full turns.
+var tickSlices = null, lastTickIdx = null, tickRAF = 0;
+function wheelAngleNow() {
+var t = getComputedStyle($('wheel')).transform;
+if (!t || t === 'none') return wheelRot;
+var m = t.match(/matrix\(([^)]+)\)/);
+if (!m) return wheelRot;
+var p = m[1].split(',').map(Number);
+return Math.atan2(p[1], p[0]) * 180 / Math.PI;
+}
+function sliceAtPointer(slices, rot) {
+var a = ((-rot % 360) + 360) % 360;
+var total = slices.reduce(function (s, x) { return s + x[2]; }, 0), start = 0;
+for (var i = 0; i < slices.length; i++) {
+start += 360 * slices[i][2] / total;
+if (a < start) return i;
+}
+return slices.length - 1;
+}
+function wheelTickCheck() {
+if (!tickSlices) return;
+var idx = sliceAtPointer(tickSlices, wheelAngleNow());
+if (lastTickIdx !== null && idx !== lastTickIdx) sndWheelTick();
+lastTickIdx = idx;
+}
+function watchWheelTicks() {
+cancelAnimationFrame(tickRAF);
+var step = function () { wheelTickCheck(); tickRAF = requestAnimationFrame(step); };
+tickRAF = requestAnimationFrame(step);
+}
+function stopWheelTicks() { cancelAnimationFrame(tickRAF); tickRAF = 0; }
 function landWheel(slices, idx) {
 return new Promise(function (res) {
 var target = (360 - sliceCenter(slices, idx)) % 360;
@@ -422,20 +526,24 @@ var cur = ((wheelRot % 360) + 360) % 360;
 var delta = (target - cur + 360) % 360;
 var end = wheelRot + 360 * 4 + delta;
 var svg = $('wheel');
-svg.style.transition = 'transform 3.6s cubic-bezier(.12,.72,.08,1)';
+tickSlices = slices;
+svg.style.transition = 'transform 3.4s cubic-bezier(.16,.84,.22,1)';
 requestAnimationFrame(function () { setWheelRot(end); });
-setTimeout(function () { svg.style.transition = ''; setWheelRot(((end % 360) + 360) % 360); res(); }, 3700);
+watchWheelTicks();
+setTimeout(function () { stopWheelTicks(); svg.style.transition = ''; setWheelRot(((end % 360) + 360) % 360); sndDing(); res(); }, 3500);
 });
 }
 var spinTimer = null, spinVel = 0;
 function startWheelSpin() {
 stopWheelSpin();
+tickSlices = wheel; lastTickIdx = null;
 var last = performance.now();
 spinVel = 0;
 spinTimer = setInterval(function () {
 var now = performance.now(), dt = (now - last) / 1000; last = now;
 spinVel = Math.min(540, spinVel + 900 * dt);
 setWheelRot(wheelRot + spinVel * dt);
+wheelTickCheck();
 }, 16);
 }
 function stopWheelSpin() { if (spinTimer) { clearInterval(spinTimer); spinTimer = null; } }
@@ -521,6 +629,7 @@ stopWheelSpin();
 $('result').textContent = '';
 await landWheel(slices, win.index);
 showWheelResult(slices, win.index);
+tickSlices = null;
 showWheelDraw(h);
 wheelHistory.unshift(h);
 if (wheelHistory.length > 20) wheelHistory.pop();
@@ -657,7 +766,14 @@ var seed = (q.get('seed') || 'petluck').slice(0, 64);
 var n = clampCount(q.get('dice') || 1);
 if (round > 0) showVerify(round, seed, n);
 }
-$('roll').onclick = roll;
+$('roll').onclick = function () { audio(); roll(); };
+paintMute();
+$('mute').onclick = function () {
+muted = !muted;
+try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch (e) {}
+paintMute();
+if (!muted) audio();
+};
 $('rotate').onclick = rotate;
 $('verify').onclick = verify;
 $('openFair').onclick = openFair;
